@@ -216,6 +216,24 @@ class MoLA(_MoLABase):
             raise ValueError("model is not fitted; call fit first")
         return self.Lambda.copy()
 
+    def transition_flow(self):
+        """
+        Expected transition counts between archetypes, as a joint (M, M) array.
+
+        ``transition_frame`` returns the conditional matrix, whose rows are
+        normalized and therefore say nothing about how many learners were in
+        each origin archetype. The joint flow is what a directional claim has
+        to be read off: whether more movement runs up a proficiency ordering
+        than down is a statement about counts, not about row-conditional
+        probabilities.
+        """
+        if self._xi_sum is None:
+            raise ValueError(
+                "no transition counts available; fit with `occasions` first "
+                "(a fit with one occasion per learner takes no transitions)"
+            )
+        return self._xi_sum.copy()
+
     def get_param_count(self):
         """
         Free population parameters, including the chain's.
