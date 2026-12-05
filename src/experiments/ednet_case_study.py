@@ -238,6 +238,42 @@ def read_lambda(model, post, data) -> dict:
     }
 
 
+def time_to_target(model, reading) -> dict:
+    """Expected practice until a learner reaches the most proficient archetype.
+
+    Treating the target as absorbing, ``(I - Q)^-1`` over the remaining states
+    gives both the expected number of occasions to reach it from each starting
+    archetype and, cell by cell, how much of that time is spent in each state
+    on the way. The second is the more useful of the two: it locates the
+    bottleneck, which need not be the weakest archetype, and weighting it by
+    where learners actually are says where curriculum effort would pay.
+    """
+    Lam = np.asarray(reading["Lambda"])
+    mastery = np.asarray(reading["mean_mastery"])
+    occupancy = np.asarray(reading["occupancy"])
+    target = int(np.argmax(mastery))
+    rest = [m for m in range(Lam.shape[0]) if m != target]
+    if not rest:
+        return {}
+
+    N = np.linalg.inv(np.eye(len(rest)) - Lam[np.ix_(rest, rest)])
+    hitting = N.sum(axis=1)
+    w = occupancy[rest] / max(occupancy[rest].sum(), 1e-12)
+    en_route = w @ N
+
+    return {
+        "target": target,
+        "states": rest,
+        "occasions_to_target": hitting.tolist(),
+        "attempts_to_target": (hitting * ATTEMPTS_PER_OCCASION).tolist(),
+        "expected_occasions_in_state": N.tolist(),
+        "en_route_share": (en_route / en_route.sum()).tolist(),
+        "bottleneck": int(rest[int(np.argmax(en_route))]),
+        "population_occasions_to_target": float(w @ hitting),
+        "population_attempts_to_target": float((w @ hitting) * ATTEMPTS_PER_OCCASION),
+    }
+
+
 # ----------------------------------------------------------------------
 # placebo
 # ----------------------------------------------------------------------
@@ -345,6 +381,21 @@ def main(argv=None) -> int:
     for row in np.asarray(reading["Lambda"]):
         print("   ", "  ".join(f"{x:.3f}" for x in row))
 
+    ttt = time_to_target(model, reading)
+    if ttt:
+        print(f"\n=== expected practice to reach A{ttt['target']} "
+              f"(the terminal archetype) ===")
+        for i, m in enumerate(ttt["states"]):
+            print(f"  from A{m}: {ttt['occasions_to_target'][i]:6.1f} occasions "
+                  f"= {ttt['attempts_to_target'][i]:6.0f} problems")
+        print(f"  population mean: {ttt['population_occasions_to_target']:.1f} "
+              f"occasions = {ttt['population_attempts_to_target']:.0f} problems")
+        print(f"\n  en-route time by state (bottleneck = A{ttt['bottleneck']}):")
+        for i, m in enumerate(ttt["states"]):
+            print(f"    A{m} (mastery {reading['mean_mastery'][m]:.3f}): "
+                  f"{100*ttt['en_route_share'][i]:5.1f}%  "
+                  f"practice_alignment={reading['practice_alignment'][m]:+.4f}")
+
     print("\n=== placebo: real vs order-shuffled ===")
     for s in ("asymmetry", "mobility", "holdout_nll"):
         print(f"  {s:12s} real={real[s]:.4f}   shuffled={shuf[s].mean():.4f}")
@@ -363,6 +414,7 @@ def main(argv=None) -> int:
                    for k, v in curves.items()},
         "selected": {k: {r: int(x) for r, x in p.items()} for k, p in picked.items()},
         "reading": reading,
+        "time_to_target": ttt,
         "placebo": placebo_rows,
     }, indent=2))
     print(f"\nwrote {CACHE}")
