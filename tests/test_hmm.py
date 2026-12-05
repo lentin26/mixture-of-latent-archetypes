@@ -95,7 +95,15 @@ def sequential_data():
 # the reduction
 # --------------------------------------------------------------------------- #
 def test_identity_transitions_reduce_to_mola(static_data):
-    """MoLA-HMM with the chain pinned to the identity is static MoLA."""
+    """
+    MoLA-HMM with the chain pinned to the identity is static MoLA.
+
+    Since the collapse this is a check that the two configurations agree, not
+    that two implementations agree -- both now reach the same vectorized
+    static path. The guard against that shared path having *moved* is
+    ``tests/test_mola_regression.py``, which pins it to values recorded at
+    tag ``paper1-revision``.
+    """
     X, Q = static_data
     kw = dict(
         n_components=N_COMPONENTS,
@@ -141,6 +149,51 @@ def test_one_occasion_per_learner_ignores_transitions(static_data):
 
     np.testing.assert_allclose(free.mu, fixed.mu, rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(free.pi, fixed.pi, rtol=1e-10, atol=1e-12)
+
+
+def test_mola_and_molahmm_differ_only_in_a_default(sequential_data):
+    """
+    The chain is reachable from MoLA by configuration alone; MoLAHMM only
+    changes which value of ``transitions`` is the default.
+    """
+    X, ids, Q = sequential_data
+    kw = dict(
+        n_components=N_COMPONENTS,
+        max_iter=20,
+        random_state=SEED,
+        init="random",
+    )
+
+    via_config = MoLA(Q.copy(), transitions="estimate", **kw)
+    via_config.fit(X.copy(), occasions=ids)
+
+    via_class = MoLAHMM(Q.copy(), **kw)
+    via_class.fit(X.copy(), occasions=ids)
+
+    np.testing.assert_allclose(via_config.mu, via_class.mu, rtol=1e-12)
+    np.testing.assert_allclose(via_config.theta, via_class.theta, rtol=1e-12)
+    np.testing.assert_allclose(via_config.pi, via_class.pi, rtol=1e-12)
+    np.testing.assert_allclose(
+        via_config.transition_frame(), via_class.transition_frame(), rtol=1e-12
+    )
+
+
+def test_mola_defaults_to_no_transitions(sequential_data):
+    """
+    MoLA's default must stay static even when occasions are supplied, so that
+    existing callers who pass sequential data get the model they asked for.
+    """
+    X, ids, Q = sequential_data
+    m = MoLA(
+        Q,
+        n_components=N_COMPONENTS,
+        max_iter=10,
+        random_state=SEED,
+        init="random",
+    )
+    assert m.transitions == "identity"
+    m.fit(X, occasions=ids)
+    np.testing.assert_allclose(m.transition_frame(), np.eye(N_COMPONENTS))
 
 
 # --------------------------------------------------------------------------- #

@@ -9,6 +9,8 @@ from tqdm import tqdm
 from scipy.special import expit
 from sklearn.cluster import KMeans
 
+from src.mola import _chain
+
 
 class _MoLABase:
     """
@@ -35,6 +37,8 @@ class _MoLABase:
         random_state: int | None = 746,
         model: str = "MoLA-id",
         init: str = "k-means",
+        transitions: str = "identity",
+        self_transition_init: float = 0.8,
         anchor_items=None,
         anchor_easiness=None,
     ):
@@ -120,6 +124,16 @@ class _MoLABase:
             raise ValueError(f"model must be one of {self._MODELS}, got {model!r}")
         if init not in self._INITS:
             raise ValueError(f"init must be one of {self._INITS}, got {init!r}")
+        if transitions not in _chain.TRANSITIONS:
+            raise ValueError(
+                f"transitions must be one of {_chain.TRANSITIONS}, "
+                f"got {transitions!r}"
+            )
+        if not 0.0 < self_transition_init < 1.0:
+            raise ValueError(
+                "self_transition_init must lie in (0, 1), got "
+                f"{self_transition_init!r}"
+            )
 
         self.n_components = n_components
         self.Q = self._normalize_q(Q)
@@ -133,9 +147,22 @@ class _MoLABase:
         self.random_state = random_state
         self.model = model
         self.init = init
+        self.transitions = transitions
+        self.self_transition_init = self_transition_init
         self.anchor_items, self.anchor_easiness = self._check_anchors(
             anchor_items, anchor_easiness
         )
+
+        # Latent-chain state. `_max_T == 1` means no occasion is linked to
+        # another, which is the static model; the chain code is bypassed
+        # entirely in that case so the static path stays exactly as it was.
+        self.Lambda = None
+        self._row_groups = None
+        self._n_fit_rows = None
+        self._max_T = 1
+        self._xi_sum = None
+        self._gamma_first = None
+        self._gamma_from = None
 
         # convergence bookkeeping
         self.nll_trace = []

@@ -6,6 +6,7 @@ from scipy.sparse import SparseEfficiencyWarning
 import warnings
 warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
 from src.mola.train import _MoLABase
+from src.mola import _chain
 
 
 class MoLA(_MoLABase):
@@ -143,19 +144,186 @@ class MoLA(_MoLABase):
 
         return log_post  # np.exp(log_post)
 
-    def predict_proba(self, X):
+    def predict_proba(self, X, occasions=None):
         """
         Archetype responsibilities for each learner.
 
         Parameters
         ----------
         X : (n_learners, n_items) dense ndarray (NaN = missing) or SciPy sparse.
+            When the model was fitted with occasions, one row per
+            (learner, occasion).
+        occasions : optional (n_rows,) learner id per row. May be omitted for
+            the data the model was fitted on, in which case the fitted
+            grouping is reused; see :meth:`_resolve_row_groups`.
 
         Returns
         -------
-        (n_learners, n_components) ndarray whose rows sum to 1.
+        (n_rows, n_components) ndarray whose rows sum to 1. With a fitted
+        chain these are *smoothed* posteriors: a row reflects evidence from
+        the occasions after it as well as before.
         """
-        return np.exp(self.get_log_posterior(self._prepare_X(X)))
+        X = self._prepare_X(X)
+        row_groups = self._resolve_row_groups(occasions, X.shape[0])
+        if _chain.max_sequence_length(row_groups) == 1:
+            return np.exp(self.get_log_posterior(X))
+
+        X1, X2 = self.create_X1_and_X2(X)
+        log_e = self.get_log_likelihood(X1, X2)
+        log_pi, log_Lam = _chain.log_chain_params(self.pi, self.Lambda)
+        log_post, *_ = _chain.forward_backward(
+            log_e, row_groups, log_pi, log_Lam, self.n_components
+        )
+        return np.exp(log_post)
+
+    # ------------------------------------------------------------------ #
+    # latent chain
+    # ------------------------------------------------------------------ #
+
+    def _resolve_row_groups(self, occasions, n_rows):
+        """
+        Pick the grouping a read-out should use.
+
+        An explicit ``occasions`` always wins. Otherwise the grouping installed
+        by ``fit`` is reused when the row count matches, which is what keeps
+        the read-outs honest: they call ``predict_proba(X)`` with one argument,
+        and without this a fitted chain would silently report chain-free
+        posteriors. Where neither applies there is no defensible default, so
+        this raises rather than guessing -- a quietly static answer from a
+        dynamic model is worse than an error.
+        """
+        if occasions is not None:
+            return _chain.build_row_groups(occasions, n_rows)
+        if self._row_groups is not None and self._n_fit_rows == n_rows:
+            return self._row_groups
+        if self._row_groups is None or self._max_T == 1:
+            return _chain.build_row_groups(None, n_rows)
+        raise ValueError(
+            f"X has {n_rows} rows but the fitted data had {self._n_fit_rows}; "
+            "pass `occasions` to say how these rows group into learners, since "
+            "the fitted grouping does not apply to them"
+        )
+
+    def transition_frame(self):
+        """
+        The fitted transition matrix, rows indexed by origin archetype.
+
+        Interpreting an entry as learning rather than relabeling means reading
+        it against the archetypes' skill profiles, since the component index
+        carries no metric of its own.
+        """
+        if self.Lambda is None:
+            raise ValueError("model is not fitted; call fit first")
+        return self.Lambda.copy()
+
+    def _init_fit(self, X=None, Q_matrix=None):
+        super()._init_fit(X, Q_matrix)
+        self.Lambda = _chain.init_transition_matrix(
+            self.n_components, self.transitions, self.self_transition_init
+        )
+        self._xi_sum = None
+        self._gamma_first = None
+        self._gamma_from = None
+
+    def fit(self, X, occasions=None, A=None):
+        """
+        Fit by EM.
+
+        occasions : optional (n_rows,) learner id per row, chronological within
+            learner. Omitted (the default) means one occasion per learner, and
+            the fit is the static mixture -- the chain code below is bypassed,
+            so that path is unchanged.
+        """
+        self._row_groups = _chain.build_row_groups(occasions, X.shape[0])
+        self._n_fit_rows = X.shape[0]
+        self._max_T = _chain.max_sequence_length(self._row_groups)
+        return super().fit(X, A)
+
+    def e_step(self, X1, X2, X1Q=None, X2Q=None, obs_mask=None):
+        """
+        Forward-backward when occasions are linked, else the static E-step.
+
+        ``self.log_post`` is left holding the smoothed state marginals in the
+        same (n_rows, n_components) layout the static E-step produces, so
+        ``compute_sufficient_stats`` consumes it either way.
+        """
+        if self._max_T == 1:
+            return super().e_step(X1, X2, X1Q=X1Q, X2Q=X2Q, obs_mask=obs_mask)
+
+        self.log_likelihood = self.get_log_likelihood(
+            X1, X2, X1Q=X1Q, X2Q=X2Q, obs_mask=obs_mask
+        )
+        log_pi, log_Lam = _chain.log_chain_params(self.pi, self.Lambda)
+        (
+            self.log_post,
+            self._xi_sum,
+            self._gamma_first,
+            self._gamma_from,
+        ) = _chain.forward_backward(
+            self.log_likelihood, self._row_groups, log_pi, log_Lam,
+            self.n_components,
+        )
+
+    def update_model_params(self, I_mk, R_mk, I_jm, R_jm, I_m, R_m):
+        """
+        Inherit the mu/theta updates; correct pi and add the transitions.
+
+        The inherited ``pi`` update pools responsibilities over every row,
+        which under a chain is the wrong quantity -- the initial distribution
+        is identified by first occasions alone. The mu and theta updates are
+        correct as they stand, because the statistics they consume already
+        carry the sum over occasions and neither depends on ``pi``.
+        """
+        super().update_model_params(I_mk, R_mk, I_jm, R_jm, I_m, R_m)
+        if self._max_T == 1:
+            return
+
+        n_seq = len(self._row_groups)
+        self.pi = (
+            (self._gamma_first + self.pi_prior)
+            / (n_seq + self.pi_prior * self.n_components)
+        ).reshape(-1, 1)
+
+        if self.transitions == "estimate":
+            self.Lambda = _chain.update_transition_matrix(
+                self.Lambda, self._xi_sum, self._gamma_from
+            )
+
+    def get_nll(self):
+        """
+        Negative observed-data log-likelihood, of the chain when there is one.
+
+        Evaluated under the current parameters against the emission matrix
+        cached by the E-step, matching the inherited convention so the two
+        agree exactly when nothing is linked, and so ``nll_trace`` remains a
+        valid monotonicity check on the EM/MM iteration.
+        """
+        if self._max_T == 1 or self._row_groups is None or self.log_likelihood is None:
+            return super().get_nll()
+        log_pi, log_Lam = _chain.log_chain_params(self.pi, self.Lambda)
+        return -_chain.chain_loglik(
+            self.log_likelihood, self._row_groups, log_pi, log_Lam
+        )
+
+    def get_avg_nll_from_data(self, X, occasions=None):
+        """
+        Total negative log-likelihood and observed-response count.
+
+        The inherited version marginalizes one latent assignment per row,
+        which is the static model's likelihood; once rows are linked the
+        chain's is the right quantity.
+        """
+        X = self._prepare_X(X)
+        row_groups = self._resolve_row_groups(occasions, X.shape[0])
+        if _chain.max_sequence_length(row_groups) == 1:
+            return super().get_avg_nll_from_data(X)
+
+        X1, X2 = self.create_X1_and_X2(X)
+        log_e = self.get_log_likelihood(X1, X2)
+        log_pi, log_Lam = _chain.log_chain_params(self.pi, self.Lambda)
+        total_nll = -_chain.chain_loglik(log_e, row_groups, log_pi, log_Lam)
+        n_obs = len(X.data) if hasattr(X, "data") else int((~np.isnan(X)).sum())
+        return total_nll, n_obs
 
     def get_mu_slice(self, skill_idxs:list=None):
         """
