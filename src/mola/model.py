@@ -216,6 +216,20 @@ class MoLA(_MoLABase):
             raise ValueError("model is not fitted; call fit first")
         return self.Lambda.copy()
 
+    def get_param_count(self):
+        """
+        Free population parameters, including the chain's.
+
+        The inherited count covers mu, theta and pi. An estimated transition
+        matrix adds M(M-1) free entries, which any criterion that penalizes
+        complexity has to see; a fixed identity chain adds none, so the static
+        count is unchanged.
+        """
+        count = super().get_param_count()
+        if self.transitions == "estimate":
+            count += self.n_components * (self.n_components - 1)
+        return count
+
     def _init_fit(self, X=None, Q_matrix=None):
         super()._init_fit(X, Q_matrix)
         self.Lambda = _chain.init_transition_matrix(
