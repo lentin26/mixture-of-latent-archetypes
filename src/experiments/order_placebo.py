@@ -24,17 +24,28 @@ off-diagonal mass largely persists. Reporting mobility against a shuffled
 baseline would therefore show nothing, and that is the point: mobility is the
 wrong statistic for a directional claim.
 
-What the shuffle does remove is *direction*. Under an exchangeable order the
-expected transition-count matrix is symmetric, so flow up a proficiency
-ordering must match flow down it. The statistics below are built on that null:
+What the shuffle does remove is dependence on order itself, which shows up in
+the asymmetry of the flow matrix, in stickiness, and in held-out likelihood.
+Whether it removes *direction* is a separate question, and measuring direction
+turned out to be harder than measuring order-dependence; see the note on
+``drift`` below.
 
 ``drift``
     Mean proficiency rank under the stationary distribution of the fitted
-    chain, minus the mean rank under the fitted initial distribution. This is
-    the statistic a directional claim rests on: it is positive when learners
-    begin below where the chain eventually takes them. Under an exchangeable
-    order the fitted rows collapse to the marginal, so the initial and
-    stationary distributions coincide and the drift is 0.
+    chain, minus the mean rank under the fitted initial distribution:
+    positive when learners begin below where the chain eventually takes them.
+    This is the right estimand in principle, and it does not work at this
+    design's scale. Measured against known truth it is heavily attenuated
+    (0.10 where the generating drift is roughly 0.4), mildly positive where
+    the truth is zero (0.045 under ``directional_settled``), and null where
+    the truth is positive (-0.002 under ``exchangeable_low``), and its
+    permutation test reaches no significance in any condition (p between 0.13
+    and 0.43 with 19 shuffles). Plausible causes are the Dirichlet smoothing
+    on ``pi``, which is estimated from first occasions alone, the sensitivity
+    of a fitted chain's stationary distribution to error in its entries, and
+    the quality of archetype recovery, on which the proficiency ranking
+    depends. Directionality is therefore an open measurement problem, not a
+    solved one.
 ``up_flow``
     Share of off-diagonal transition flow that raises proficiency rank.
     Retained as a cautionary measure, not as evidence: it reports distance
@@ -48,8 +59,14 @@ ordering must match flow down it. The statistics below are built on that null:
     Normalized L1 distance between the flow matrix and its transpose.
     Exchangeable order implies 0.
 ``mobility``
-    Off-diagonal share of the flow. Included as a control on the control: it
-    should be largely unchanged by shuffling.
+    Off-diagonal share of the flow. Included as a presumed null control, and
+    measured to be nothing of the kind: shuffled fits are consistently *more*
+    mobile than real ones (0.47 against 0.43, 0.52 against 0.45, 0.48 against
+    0.43 across the three processes). Shuffling destroys the tendency of
+    consecutive occasions to share a state, so the fitted chain needs more
+    off-diagonal mass to explain the same responses. Real sequences are
+    stickier than exchangeable ones, which makes this a signal rather than a
+    control.
 
 Calibration
 -----------
